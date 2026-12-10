@@ -1,0 +1,21 @@
+--- a/controller/main_controller.py
++++ b/controller/main_controller.py
+@@ -1029,6 +1029,18 @@
+             self._klipper_restart_in_progress = True
+             valid_states = ['ready', 'operational', 'idle', 'unknown']
+             self.logger.info("Starting Klipper STATUS refresh cycle (up to 5 attempts)")
++
++            # A plain Klipper restart (SAVE_CONFIG, RESTART) always passes through
++            # 'disconnect' and recovers on its own within a few seconds. A
++            # FIRMWARE_RESTART sent while the MCUs are still reconnecting cannot
++            # reset them and fails with "Failed automated reset of MCU", so give
++            # Klipper time to come back before forcing a firmware restart.
++            settle_deadline = time.time() + 15
++            while time.time() < settle_deadline:
++                if getattr(self.printer_model, 'klipper_state', 'unknown').lower() in valid_states:
++                    self.logger.info("Klipper recovered on its own - no FIRMWARE_RESTART needed")
++                    return
++                time.sleep(1)
+             
+             state_recovered = False
+             final_state = 'unknown'

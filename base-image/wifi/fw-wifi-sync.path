@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch the Wi-Fi file ControlCenter writes
+
+[Path]
+PathChanged=/etc/wpa_supplicant/wpa_supplicant.conf
+
+[Install]
+WantedBy=multi-user.target

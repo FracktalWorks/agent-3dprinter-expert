@@ -1,0 +1,134 @@
+--- changeFilamentWizard.py	2026-10-24 17:23:13.413338046 +0530
++++ a/ui/filament_management_screen/changeFilamentWizard/changeFilamentWizard.py	2026-11-10 17:14:00.867888859 +0530
+@@ -378,9 +378,9 @@
+             if tool_target == 0:
+                 self.changeFilamentProgress.setMaximum(300)
+             elif tool_target - tool_actual > 1:
+-                self.changeFilamentProgress.setMaximum(tool_target)
++                self.changeFilamentProgress.setMaximum(int(tool_target))
+             else:
+-                self.changeFilamentProgress.setMaximum(tool_actual)
++                self.changeFilamentProgress.setMaximum(int(tool_actual))
+                 self.changeFilamentHeatingFlag = False
+                 self._disconnect_temperature_signal()
+                 if self.loadFlag:
+@@ -388,7 +388,7 @@
+                 else:
+                     self.octoprint_client.extrude(5)
+                     self.changeFilamentRetractFunction()
+-            self.changeFilamentProgress.setValue(tool_actual)
++            self.changeFilamentProgress.setValue(int(tool_actual))
+         except Exception as e:
+             logger.error(f"Error in changeFilament.updateTemperature: {e}")
+             dialog.WarningOk(self, f"Error in changeFilament.updateTemperature: {e}", overlay=True)
+--- control_screen.py	2026-10-24 17:23:13.408487138 +0530
++++ a/ui/control_screen/control_screen.py	2026-11-10 17:14:00.874642293 +0530
+@@ -260,9 +260,9 @@
+         # Initialize spinboxes with current values from printer model
+         try:
+             if hasattr(self.main_window.printer_model, 'current_feed_rate'):
+-                self.feedRateSpinBox.setValue(self.main_window.printer_model.current_feed_rate)
++                self.feedRateSpinBox.setValue(int(self.main_window.printer_model.current_feed_rate or 0))
+             if hasattr(self.main_window.printer_model, 'current_flow_rate'):
+-                self.flowRateSpinBox.setValue(self.main_window.printer_model.current_flow_rate)
++                self.flowRateSpinBox.setValue(int(self.main_window.printer_model.current_flow_rate or 0))
+         except Exception as e:
+             self.logger.debug(f"Could not initialize spinboxes from model: {e}")
+ 
+@@ -279,16 +279,16 @@
+         try:
+             # Update feed rate and flow rate
+             if hasattr(self.main_window.printer_model, 'current_feed_rate'):
+-                self.feedRateSpinBox.setValue(self.main_window.printer_model.current_feed_rate)
++                self.feedRateSpinBox.setValue(int(self.main_window.printer_model.current_feed_rate or 0))
+             if hasattr(self.main_window.printer_model, 'current_flow_rate'):
+-                self.flowRateSpinBox.setValue(self.main_window.printer_model.current_flow_rate)
++                self.flowRateSpinBox.setValue(int(self.main_window.printer_model.current_flow_rate or 0))
+             
+             # Update bed/chamber temperature based on selected mode
+             if getattr(self, '_bed_chamber_mode', 'bed') == 'chamber':
+                 temp_target = self.main_window.printer_model.temperatures.get('chamberTarget', 0) or 0
+             else:
+                 temp_target = self.main_window.printer_model.temperatures.get('bedTarget', 0) or 0
+-            self.bedTempSpinBox.setValue(temp_target)
++            self.bedTempSpinBox.setValue(int(temp_target))
+             
+             # Update tool temperature based on active tool and nozzle configuration
+             if is_dual_nozzle_printer():
+@@ -585,7 +585,7 @@
+                 # Single nozzle, always use tool0
+                 tool_target = self.main_window.printer_model.temperatures.get('tool0Target', 0)
+             
+-            self.toolTempSpinBox.setValue(tool_target)
++            self.toolTempSpinBox.setValue(int(tool_target or 0))
+         except Exception as e:
+             self.logger.error(f"Error updating tool temperature spinbox: {e}")
+--- main_controller.py	2026-10-24 17:23:11.549251232 +0530
++++ a/controller/main_controller.py	2026-11-10 17:46:09.721174246 +0530
+@@ -534,6 +534,20 @@
+             self.main_window.controller.restart_klipper_and_wait()
+         """
+         try:
++            if getattr(self, '_restart_and_wait_active', False):
++                # Repeated taps queued RESTART after RESTART; a RESTART that lands while the MCUs are
++                # still connecting fails with "Unable to issue reset command" -> "Failed automated reset of MCU".
++                self.logger.warning("restart_klipper_and_wait: restart already running - not sending another RESTART")
++                if on_complete:
++                    def _late_wrapper(success, message, _cb=on_complete):
++                        try:
++                            self.klipper_restart_complete_signal.disconnect(_late_wrapper)
++                        except TypeError:
++                            pass
++                        _cb(success, message)
++                    self.klipper_restart_complete_signal.connect(_late_wrapper)
++                return
++            self._restart_and_wait_active = True
+             self.logger.info(f"Starting Klipper restart (firmware_restart={use_firmware_restart}, timeout={timeout_seconds}s)")
+             
+             # Enable grace period to suppress transient MCU errors
+@@ -565,6 +579,7 @@
+             
+         except Exception as e:
+             self.logger.error(f"Error initiating Klipper restart: {e}")
++            self._restart_and_wait_active = False
+             self._klipper_restart_in_progress = False
+             self._klipper_restart_grace_timer.stop()
+             error_msg = f"Failed to restart Klipper: {e}"
+@@ -665,6 +680,7 @@
+             time.sleep(1)
+         
+         # End grace period
++        self._restart_and_wait_active = False
+         self._klipper_restart_in_progress = False
+         self._klipper_restart_grace_timer.stop()
+         
+--- nozzleOffsetPage.py	2026-10-24 17:23:13.405710966 +0530
++++ a/ui/calibrate_screen/nozzleOffsetPage/nozzleOffsetPage.py	2026-11-10 17:46:09.727792445 +0530
+@@ -84,6 +84,11 @@
+         preventing transient MCU error dialogs.
+         """
+         try:
++            controller = self.main_window.controller
++            if getattr(controller, '_restart_and_wait_active', False) or controller.is_klipper_restart_in_progress():
++                logger.warning("Set Z Probe Offset ignored: Klipper is restarting")
++                return
++            self.nozzleOffsetSetButton.setEnabled(False)  # re-enabled in _on_klipper_restart_complete
+             rounded_offset = round(float(offset), 2)
+             logger.info(f"Setting Z Probe Offset to: {rounded_offset} mm")
+ 
+@@ -102,6 +107,7 @@
+             # current_offset = float(self.currentNozzleOffsetLabel.text().replace("mm", "").strip()) + rounded_offset
+             # self.currentNozzleOffsetLabel.setText(f"{current_offset:.2f} mm")
+         except Exception as e:
++            self.nozzleOffsetSetButton.setEnabled(True)
+             logger.error("Error in NozzleOffsetPage.setZProbeOffset: {}".format(e))
+             dialog.WarningOk(self, "Error in NozzleOffsetPage.setZProbeOffset: {}".format(e), overlay=True)
+ 
+@@ -110,6 +116,7 @@
+         Callback when Klipper restart completes after setting probe offset.
+         """
+         try:
++            self.nozzleOffsetSetButton.setEnabled(True)
+             if success:
+                 logger.info(f"Klipper restart completed: {message}")
+             else:

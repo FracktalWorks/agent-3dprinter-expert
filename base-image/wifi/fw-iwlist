@@ -1,0 +1,4 @@
+#!/bin/sh
+# Minimal `iwlist wlan0 scan` replacement for the touchscreen's Wi-Fi list (iwlist is not installed on
+# Debian 13). Prints the `ESSID:"name"` lines ControlCenter greps for, via NetworkManager.
+nmcli -t -f SSID dev wifi list --rescan yes 2>/dev/null | awk 'NF && !seen[$0]++ { gsub(/\:/, ":"); printf "                    ESSID:\"%s\"\n", $0 }'

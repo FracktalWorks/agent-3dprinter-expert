@@ -1,0 +1,7 @@
+[Unit]
+Description=Import ControlCenter Wi-Fi settings into NetworkManager
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fw-wifi-sync
